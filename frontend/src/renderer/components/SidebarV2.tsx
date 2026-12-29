@@ -5,6 +5,7 @@ import { noteAddProjectClosed } from "./onboarding/FirstTaskFunnel";
 import { useQueryClient } from "@tanstack/react-query";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
 import { paidPlanBadge, useCloudBilling } from "../hooks/useCloudBilling";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import {
@@ -1470,7 +1471,9 @@ export const SidebarV2 = memo(function SidebarV2({
 								activeProjectId={selection.activeProjectId}
 								activeSessionId={selection.activeSessionId}
 								avatars={projectAvatars}
+								onRemoveProject={onRemoveProject}
 								projects={projectWorkspaces}
+								selection={selection}
 							/>
 						) : null}
 						{!isIconRail ? <SessionsSectionHeader onMarkAllRead={markAllRead} projects={projectWorkspaces} remoteProjects={remoteProjects} /> : null}
@@ -1783,6 +1786,207 @@ export const SidebarV2 = memo(function SidebarV2({
 });
 
 type Selection = ReturnType<typeof useSelection>;
+
+/** The rows of a project's (in Orchestrator V2, its orchestrator's) menu. */
+function buildProjectMenuEntries({
+	t,
+	workspace,
+	hasOrchestrator,
+	isOrchestratorBot,
+	newTaskDisabled,
+	orchestratorDisabled,
+	pin,
+	leaveOrgId,
+	onOpenOrchestrator,
+	onOpenDashboard,
+	onOpenSettings,
+	onCopyPath,
+	onRemove,
+}: {
+	t: TFunction;
+	workspace: WorkspaceSummary;
+	hasOrchestrator: boolean;
+	isOrchestratorBot: boolean;
+	newTaskDisabled: boolean;
+	orchestratorDisabled: boolean;
+	/** Left out where pinning changes nothing on screen. */
+	pin?: { pinned: boolean; toggle: () => void };
+	leaveOrgId?: string;
+	onOpenOrchestrator: () => void;
+	onOpenDashboard: () => void;
+	onOpenSettings: () => void;
+	onCopyPath: () => void;
+	onRemove: () => void;
+}): MenuEntry[] {
+	const isStandalone = workspace.id === STANDALONE_WORKSPACE_ID;
+	const isAgent = workspace.standaloneAgent === true;
+	const isCloudProject = !workspace.hostId && workspace.kind === CLOUD_PROJECT_KIND;
+	// The shell's archive modal opens over the current page, scoped to this
+	// project; nothing navigates. Closing it returns focus to the ⋮ trigger or
+	// the right-clicked row.
+	const openArchive = () => useUiStore.getState().openArchive({
+		projectId: workspace.id,
+		hostId: workspace.hostId,
+		returnFocus: menuFocusReturnTarget(),
+	});
+	// The project's archived sessions: every project row has the entry, the
+	// Scratchpad's is its own section's row. A noun, not "Archive", so it never
+	// reads as archiving the project. Hidden while empty, as the board's button
+	// and the Cmd+K command are.
+	const archivedCount = isStandalone ? 0 : workerSessions(workspace.sessions).filter(isArchivedSession).length;
+	return [
+		// A new task in someone else's agent is a dead end: it takes no session but its own.
+		...(!isAgent && !workspace.shared
+			? [{
+				kind: "item" as const,
+				id: "new-task",
+				icon: <Plus aria-hidden="true" />,
+				label: t("shell.newTask"),
+				disabled: newTaskDisabled,
+				onSelect: () => useUiStore.getState().requestNewTask(workspace.id, workspace.hostId),
+				accelerator: "n",
+			}]
+			: []),
+		...(!isStandalone && !isAgent && (!workspace.shared || hasOrchestrator)
+			? [{
+				kind: "item" as const,
+				id: "orchestrator",
+				icon: <OrchestratorIcon aria-hidden="true" />,
+				label: hasOrchestrator ? t("shell.openOrchestrator") : t("shell.spawnOrchestratorLower"),
+				disabled: orchestratorDisabled,
+				onSelect: onOpenOrchestrator,
+				accelerator: "o",
+			}]
+			: []),
+		...(!isStandalone && !isAgent
+			? [{
+				kind: "item" as const,
+				id: "board",
+				icon: <LayoutGrid aria-hidden="true" />,
+				label: t("shell.openDashboard"),
+				onSelect: onOpenDashboard,
+				accelerator: "d",
+			}]
+			: []),
+		...(archivedCount > 0
+			? [{
+				kind: "item" as const,
+				id: "archive",
+				icon: <Archive aria-hidden="true" />,
+				label: t("shell.archivedSessions"),
+				count: archivedCount,
+				ariaLabel: t("shell.archivedSessionsAria", { count: archivedCount }),
+				onSelect: openArchive,
+			}]
+			: []),
+		{ kind: "separator", id: "path-sep" },
+		// A remote host's path names a folder on that machine, not this one.
+		...(workspace.path && !workspace.hostId
+			? [{
+				kind: "item" as const,
+				id: "copy-path",
+				icon: <Copy aria-hidden="true" />,
+				label: t("editor.copyPath"),
+				onSelect: onCopyPath,
+				accelerator: "c",
+			}]
+			: []),
+		{ kind: "separator", id: "project-sep" },
+		...(pin
+			? [{
+				kind: "item" as const,
+				id: "pin",
+				icon: pin.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />,
+				label: pin.pinned ? t("shell.unpinProject") : t("shell.pinProject"),
+				onSelect: pin.toggle,
+				accelerator: "p",
+			}]
+			: []),
+		...(!isStandalone && !isAgent
+			? [
+				{
+					kind: "item" as const,
+					id: "settings",
+					icon: <Settings aria-hidden="true" />,
+					label: isOrchestratorBot ? t("shell.orchestratorSettings") : t("shell.projectSettings"),
+					onSelect: onOpenSettings,
+					accelerator: "s",
+				},
+				// A project shared from another organization is its organization's to delete.
+				...(workspace.shared ? [] : [{
+					kind: "item" as const,
+					id: "remove",
+					icon: <Trash2 aria-hidden="true" />,
+					// A Cloud project is deleted for good; a local one only leaves the sidebar.
+					label: isCloudProject ? t("shell.deleteCloudProjectTitle") : isOrchestratorBot ? t("shell.removeOrchestratorTitle") : t("shell.removeProjectTitle"),
+					destructive: true,
+					onSelect: onRemove,
+				}]),
+			]
+			: []),
+		// Like removing a project, leaving one takes no menu letter.
+		...(leaveOrgId
+			? [{
+				kind: "item" as const,
+				id: "leave",
+				icon: <LogOut aria-hidden="true" />,
+				label: t("share.leaveProject"),
+				destructive: true,
+				onSelect: () => useUiStore.getState().openLeaveShare({
+					kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
+				}),
+			}]
+			: []),
+	];
+}
+
+/** The confirmation every Remove goes through. */
+function RemoveProjectDialog({
+	open,
+	onOpenChange,
+	onConfirm,
+	workspace,
+	name,
+	isOrchestratorBot,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	onConfirm: () => void;
+	workspace: WorkspaceSummary;
+	/** The name the row shows. */
+	name: string;
+	isOrchestratorBot: boolean;
+}) {
+	const { t } = useTranslation();
+	const isCloudProject = !workspace.hostId && workspace.kind === CLOUD_PROJECT_KIND;
+	const openPullRequestCount = open
+		? new Set(workspace.sessions.flatMap((session) => openPRs(session).map((pr) => pr.url))).size
+		: 0;
+	return (
+		<ConfirmDialog
+			open={open}
+			onOpenChange={onOpenChange}
+			title={isCloudProject ? t("shell.deleteCloudProjectTitle") : isOrchestratorBot ? t("shell.removeOrchestratorTitle") : t("shell.removeProjectTitle")}
+			description={
+				<>
+					<p className="text-sm font-medium text-foreground">
+						{isCloudProject ? t("shell.deleteCloudProjectLead", { name }) : t("shell.removeProjectLead", { name })}
+					</p>
+					{/* The lead already says a Cloud project is deleted for good. */}
+					{isCloudProject ? null : <p className="mt-1 text-xs text-muted-foreground">{t("shell.removeProjectBody")}</p>}
+					{openPullRequestCount > 0 ? (
+						<p className="mt-2 text-xs font-medium text-error">
+							{t(isOrchestratorBot ? "shell.removeOrchestratorOpenPrWarning" : "shell.removeProjectOpenPrWarning", { count: openPullRequestCount })}
+						</p>
+					) : null}
+				</>
+			}
+			confirmLabel={isCloudProject ? t("shell.deleteCloudProjectConfirm") : t("shell.remove")}
+			destructive
+			onConfirm={onConfirm}
+		/>
+	);
+}
 
 type ProjectItemProps = {
 	workspace: WorkspaceSummary;
@@ -2142,7 +2346,6 @@ const ProjectItem = memo(function ProjectItem({
 	};
 
 	const removeProject = () => setConfirmOpen(true);
-	const isCloudProject = !workspace.hostId && workspace.kind === CLOUD_PROJECT_KIND;
 	// A project another organization shared as a whole can be left; sessions
 	// shared on their own are left one at a time from their own menus.
 	const leaveSupported = useLeaveShareSupported();
@@ -2153,130 +2356,24 @@ const ProjectItem = memo(function ProjectItem({
 	const canPin = !isStandalone && !workspace.hostId;
 	const isPinned = useSidebarOrderStore((state) => canPin && state.pinnedProjectIds.includes(workspace.id));
 	const setProjectPinned = useSidebarOrderStore((state) => state.setProjectPinned);
-	const openPullRequestCount = new Set(
-		workspace.sessions.flatMap((session) => openPRs(session).map((pr) => pr.url)),
-	).size;
-	// The shell's archive modal opens over the current page, scoped to this
-	// project; nothing navigates. A store action, so the row takes no new prop.
-	// Closing it returns focus to the ⋮ trigger or the right-clicked row.
-	const openArchive = () => useUiStore.getState().openArchive({
-		projectId: workspace.id,
-		hostId: workspace.hostId,
-		returnFocus: menuFocusReturnTarget(),
-	});
 	// The ⋮ button and right-click show these same rows. Built only while a menu
 	// is open, so the archive count costs a closed row nothing.
-	const buildMenuEntries = (): MenuEntry[] => {
-		// The project's archived sessions: every project row has the entry, the
-		// Scratchpad's is its own section's row. A noun, not "Archive", so it never
-		// reads as archiving the project. Hidden while empty, as the board's button
-		// and the Cmd+K command are.
-		const archivedCount = isStandalone ? 0 : workerSessions(workspace.sessions).filter(isArchivedSession).length;
-		return [
-			// A new task in someone else's agent is a dead end: it takes no session but its own.
-			...(!isAgent && !workspace.shared
-				? [{
-					kind: "item" as const,
-					id: "new-task",
-					icon: <Plus aria-hidden="true" />,
-					label: t("shell.newTask"),
-					disabled: isProjectRestarting,
-					onSelect: () => requestNewTask(workspace.id, workspace.hostId),
-					accelerator: "n",
-				}]
-				: []),
-			...(!isStandalone && !isAgent && (!workspace.shared || orchestrator)
-				? [{
-					kind: "item" as const,
-					id: "orchestrator",
-					icon: <OrchestratorIcon aria-hidden="true" />,
-					label: orchestrator ? t("shell.openOrchestrator") : t("shell.spawnOrchestratorLower"),
-					disabled: isSpawning || isProjectProvisioning || isProjectRestarting,
-					onSelect: () => void openOrchestrator(),
-					accelerator: "o",
-				}]
-				: []),
-			...(!isStandalone && !isAgent
-				? [{
-					kind: "item" as const,
-					id: "board",
-					icon: <LayoutGrid aria-hidden="true" />,
-					label: t("shell.openDashboard"),
-					onSelect: () => selection.goProject(workspace.id),
-					accelerator: "d",
-				}]
-				: []),
-			...(archivedCount > 0
-				? [{
-					kind: "item" as const,
-					id: "archive",
-					icon: <Archive aria-hidden="true" />,
-					label: t("shell.archivedSessions"),
-					count: archivedCount,
-					ariaLabel: t("shell.archivedSessionsAria", { count: archivedCount }),
-					onSelect: openArchive,
-				}]
-				: []),
-			{ kind: "separator", id: "path-sep" },
-			// A remote host's path names a folder on that machine, not this one.
-			...(workspace.path && !workspace.hostId
-				? [{
-					kind: "item" as const,
-					id: "copy-path",
-					icon: <Copy aria-hidden="true" />,
-					label: t("editor.copyPath"),
-					onSelect: () => copyToClipboard(workspace.path),
-					accelerator: "c",
-				}]
-				: []),
-			{ kind: "separator", id: "project-sep" },
-			...(canPin
-				? [{
-					kind: "item" as const,
-					id: "pin",
-					icon: isPinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />,
-					label: isPinned ? t("shell.unpinProject") : t("shell.pinProject"),
-					onSelect: () => setProjectPinned(workspace.id, !isPinned),
-					accelerator: "p",
-				}]
-				: []),
-			...(!isStandalone && !isAgent
-				? [
-					{
-						kind: "item" as const,
-						id: "settings",
-						icon: <Settings aria-hidden="true" />,
-						label: v2Bot ? t("shell.orchestratorSettings") : t("shell.projectSettings"),
-						onSelect: () => selection.goSettings(workspace.id, workspace.cloudOrgId),
-						accelerator: "s",
-					},
-					// A project shared from another organization is its organization's to delete.
-					...(workspace.shared ? [] : [{
-						kind: "item" as const,
-						id: "remove",
-						icon: <Trash2 aria-hidden="true" />,
-						// A Cloud project is deleted for good; a local one only leaves the sidebar.
-						label: isCloudProject ? t("shell.deleteCloudProjectTitle") : v2Bot ? t("shell.removeOrchestratorTitle") : t("shell.removeProjectTitle"),
-						destructive: true,
-						onSelect: removeProject,
-					}]),
-				]
-				: []),
-			// Like removing a project, leaving one takes no menu letter.
-			...(leaveOrgId
-				? [{
-					kind: "item" as const,
-					id: "leave",
-					icon: <LogOut aria-hidden="true" />,
-					label: t("share.leaveProject"),
-					destructive: true,
-					onSelect: () => useUiStore.getState().openLeaveShare({
-						kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
-					}),
-				}]
-				: []),
-		];
-	};
+	const buildMenuEntries = (): MenuEntry[] =>
+		buildProjectMenuEntries({
+			t,
+			workspace,
+			hasOrchestrator: Boolean(orchestrator),
+			isOrchestratorBot: Boolean(v2Bot),
+			newTaskDisabled: isProjectRestarting,
+			orchestratorDisabled: isSpawning || isProjectProvisioning || isProjectRestarting,
+			pin: canPin ? { pinned: isPinned, toggle: () => setProjectPinned(workspace.id, !isPinned) } : undefined,
+			leaveOrgId,
+			onOpenOrchestrator: () => void openOrchestrator(),
+			onOpenDashboard: () => selection.goProject(workspace.id),
+			onOpenSettings: () => selection.goSettings(workspace.id, workspace.cloudOrgId),
+			onCopyPath: () => copyToClipboard(workspace.path),
+			onRemove: removeProject,
+		});
 
 	// Removal is optimistic: the row, its sessions and its pin leave at once,
 	// and the shell reports the outcome with a toast.
@@ -2658,29 +2755,13 @@ const ProjectItem = memo(function ProjectItem({
 							) : null}
 						</div>
 					)}
-					<ConfirmDialog
-						open={confirmOpen}
-						onOpenChange={setConfirmOpen}
-						title={isCloudProject ? t("shell.deleteCloudProjectTitle") : v2Bot ? t("shell.removeOrchestratorTitle") : t("shell.removeProjectTitle")}
-						description={
-							<>
-								<p className="text-sm font-medium text-foreground">
-									{isCloudProject
-										? t("shell.deleteCloudProjectLead", { name: workspace.name })
-										: t("shell.removeProjectLead", { name: workspace.name })}
-								</p>
-								{/* The lead already says a Cloud project is deleted for good. */}
-								{isCloudProject ? null : <p className="mt-1 text-xs text-muted-foreground">{t("shell.removeProjectBody")}</p>}
-								{openPullRequestCount > 0 ? (
-									<p className="mt-2 text-xs font-medium text-error">
-										{t(v2Bot ? "shell.removeOrchestratorOpenPrWarning" : "shell.removeProjectOpenPrWarning", { count: openPullRequestCount })}
-									</p>
-								) : null}
-							</>
-						}
-						confirmLabel={isCloudProject ? t("shell.deleteCloudProjectConfirm") : t("shell.remove")}
-						destructive
+					<RemoveProjectDialog
+						isOrchestratorBot={Boolean(v2Bot)}
+						name={workspace.name}
 						onConfirm={handleConfirmRemove}
+						onOpenChange={setConfirmOpen}
+						open={confirmOpen}
+						workspace={workspace}
 					/>
 				</li>
 			</ContextMenuTrigger>
@@ -2768,7 +2849,11 @@ function OrchestratorsSection({
 	avatars,
 	activeProjectId,
 	activeSessionId,
+	selection,
+	onRemoveProject,
 }: {
+	selection: Selection;
+	onRemoveProject: (projectId: string, cloud: boolean) => void;
 	projects: readonly WorkspaceSummary[];
 	avatars: ReadonlyMap<string, string>;
 	/** The project in the route, the one the shell is about to record as the last project. */
@@ -2934,6 +3019,8 @@ function OrchestratorsSection({
 						key={project.id}
 						onOpened={() => setOpenOnMount((current) => (current === project.id ? null : current))}
 						onRemove={() => removeOrchestrator(project.id, projectIds)}
+						onRemoveProject={onRemoveProject}
+						selection={selection}
 						openOnMount={openOnMount === project.id}
 						project={project}
 					/>
@@ -3123,6 +3210,8 @@ function OrchestratorListRow({
 	openOnMount,
 	onOpened,
 	onRemove,
+	onRemoveProject,
+	selection,
 }: {
 	project: WorkspaceSummary;
 	avatarUrl?: string;
@@ -3131,7 +3220,11 @@ function OrchestratorListRow({
 	activeSessionId?: string;
 	openOnMount: boolean;
 	onOpened: () => void;
+	/** Takes the row off the V1 list; the project stays. */
 	onRemove: () => void;
+	/** Removes the project itself: V2's "Remove orchestrator". */
+	onRemoveProject: (projectId: string, cloud: boolean) => void;
+	selection: Selection;
 }) {
 	const { t } = useTranslation();
 	const orchestrator = newestActiveOrchestrator(project.sessions);
@@ -3175,92 +3268,114 @@ function OrchestratorListRow({
 	// previews its session; never with the row menu open.
 	const [menuOpen, setMenuOpen] = useState(false);
 	const preview = useSessionPreviewHover(menuOpen);
+	const onMenuOpenChange = (open: boolean) => {
+		setMenuOpen(open);
+		if (open) preview.hide();
+	};
+	const [confirmOpen, setConfirmOpen] = useState(false);
+	const copyToClipboard = useCopyToClipboard();
+	// V2 lists every orchestrator, so its rows take the project menu (there is
+	// no list to take one off). No Pin: this list sorts by recency or name.
+	const buildMenuEntries = (): MenuEntry[] =>
+		buildProjectMenuEntries({
+			t,
+			workspace: project,
+			hasOrchestrator: Boolean(orchestrator),
+			isOrchestratorBot: true,
+			newTaskDisabled: action.isProjectRestarting,
+			orchestratorDisabled: busy,
+			onOpenOrchestrator: open,
+			onOpenDashboard: () => selection.goProject(project.id),
+			onOpenSettings: () => selection.goSettings(project.id, project.cloudOrgId),
+			onCopyPath: () => copyToClipboard(project.path),
+			onRemove: () => setConfirmOpen(true),
+		});
 
-	return (
+	const card = (
 		<HoverCard closeDelay={0} onOpenChange={(open) => !open && preview.hide()} open={preview.open} openDelay={0}>
 			<HoverCardTrigger asChild>
 				{/* The whole row is the highlight's host, so the pointer on its menu
 				    button keeps the row lit like the pointer on the row itself. */}
-				<div
-					className={cn(
-						NAV_ROW_HIGHLIGHT_HOST_CLASS,
-						"group/orch-row flex items-center rounded-lg",
-						detailed ? "h-12" : "h-8",
-						active ? "text-foreground" : "text-muted-foreground",
-					)}
-					data-orchestrator-density={detailed ? "detailed" : "compact"}
-					data-orchestrator-row={project.id}
-					data-preview-open={preview.open ? "" : undefined}
-					ref={preview.rowRef}
-					{...preview.triggerProps}
-				>
-					<NavRowHighlight active={active} />
-					<Pressable
-						aria-current={active ? "page" : undefined}
-						aria-label={`${orchestrator ? t("shell.openOrchestrator") : t("shell.spawnOrchestratorLower")} · ${v2Bot?.name ?? project.name}`}
-						// Detailed: the 28px avatar sits 10px in on every side of its 48px row.
+				{/* V1 rows have no right-click menu. */}
+				<ContextMenuTrigger asChild disabled={!v2Bot}>
+					<div
 						className={cn(
-							"relative z-[1] flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg pr-10 text-left text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-							detailed ? "pl-2.5" : "pl-1.5",
+							NAV_ROW_HIGHLIGHT_HOST_CLASS,
+							"group/orch-row flex items-center rounded-lg",
+							detailed ? "h-12" : "h-8",
+							active ? "text-foreground" : "text-muted-foreground",
 						)}
-						data-orchestrator-open=""
-						data-telemetry-id="sidebar.orchestrator_row"
-						onClick={() => {
-							preview.hide();
-							open();
-						}}
-						type="button"
+						data-orchestrator-density={detailed ? "detailed" : "compact"}
+						data-orchestrator-row={project.id}
+						data-preview-open={preview.open ? "" : undefined}
+						ref={preview.rowRef}
+						{...preview.triggerProps}
 					>
-						{v2Bot ? (
-							<BotMascot color={v2Bot.color} baton={false} size={detailed ? "md" : "sm"} className="relative z-[1]" />
-						) : (
-							<ProjectIcon
-								avatarUrl={avatarUrl}
-								className={cn("relative z-[1] shrink-0", detailed ? "size-7" : "size-5.5")}
-								expanded={false}
-								name={project.name}
-								seed={project.path || project.id}
-							/>
-						)}
-						<span className="relative z-[1] flex min-w-0 flex-1 flex-col">
-							<span className="truncate">{v2Bot?.name ?? project.name}</span>
-							{detailed ? (
-								<span className="truncate text-caption text-passive" data-orchestrator-detail="">
-									{activity}
-								</span>
+						<NavRowHighlight active={active} />
+						<Pressable
+							aria-current={active ? "page" : undefined}
+							aria-label={`${orchestrator ? t("shell.openOrchestrator") : t("shell.spawnOrchestratorLower")} · ${v2Bot?.name ?? project.name}`}
+							// Detailed: the 28px avatar sits 10px in on every side of its 48px row.
+							className={cn(
+								"relative z-[1] flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg pr-10 text-left text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+								detailed ? "pl-2.5" : "pl-1.5",
+							)}
+							data-orchestrator-open=""
+							data-telemetry-id="sidebar.orchestrator_row"
+							onClick={() => {
+								preview.hide();
+								open();
+							}}
+							type="button"
+						>
+							{v2Bot ? (
+								<BotMascot color={v2Bot.color} baton={false} size={detailed ? "md" : "sm"} className="relative z-[1]" />
+							) : (
+								<ProjectIcon
+									avatarUrl={avatarUrl}
+									className={cn("relative z-[1] shrink-0", detailed ? "size-7" : "size-5.5")}
+									expanded={false}
+									name={project.name}
+									seed={project.path || project.id}
+								/>
+							)}
+							<span className="relative z-[1] flex min-w-0 flex-1 flex-col">
+								<span className="truncate">{v2Bot?.name ?? project.name}</span>
+								{detailed ? (
+									<span className="truncate text-caption text-passive" data-orchestrator-detail="">
+										{activity}
+									</span>
+								) : null}
+							</span>
+						</Pressable>
+						{/* The top right, on the name's line: a spinner while it works, its
+						    mark when it needs something, otherwise the time of its last
+						    message. Hovered, the row menu takes this place. */}
+						<span
+							className="pointer-events-none absolute right-2 top-1 z-[1] flex h-6 items-center gap-1 group-hover/orch-row:opacity-0 group-focus-within/orch-row:opacity-0 [[data-orchestrator-row]:has([data-state=open])>&]:opacity-0"
+							data-orchestrator-meta=""
+						>
+							{busy ? (
+								<LoaderCircle aria-hidden="true" className="size-icon-sm shrink-0 animate-spin text-status-working" />
+							) : orchestrator && indicator ? (
+								<SessionStatusDot indicator={indicator} session={orchestrator} />
+							) : orchestrator ? (
+								<>
+									<SessionMessageAge inline session={orchestrator} />
+									<UnreadDot session={orchestrator} />
+								</>
 							) : null}
 						</span>
-					</Pressable>
-					{/* The top right, on the name's line: a spinner while it works, its
-					    mark when it needs something, otherwise the time of its last
-					    message. Hovered, the row menu takes this place. */}
-					<span
-						className="pointer-events-none absolute right-2 top-1 z-[1] flex h-6 items-center gap-1 group-hover/orch-row:opacity-0 group-focus-within/orch-row:opacity-0 [[data-orchestrator-row]:has([data-state=open])>&]:opacity-0"
-						data-orchestrator-meta=""
-					>
-						{busy ? (
-							<LoaderCircle aria-hidden="true" className="size-icon-sm shrink-0 animate-spin text-status-working" />
-						) : orchestrator && indicator ? (
-							<SessionStatusDot indicator={indicator} session={orchestrator} />
-						) : orchestrator ? (
-							<>
-								<SessionMessageAge inline session={orchestrator} />
-								<UnreadDot session={orchestrator} />
-							</>
-						) : null}
-					</span>
-					{/* V2 lists every orchestrator, so there is no list to take one off. */}
-					{v2Bot ? null : (
-					<DropdownMenu
-						onOpenChange={(open) => {
-							setMenuOpen(open);
-							if (open) preview.hide();
-						}}
-					>
+						<DropdownMenu onOpenChange={onMenuOpenChange}>
 						<DropdownMenuTrigger asChild>
 							<Button
-								aria-label={t(v2Bot ? "shell.orchestratorActions" : "shell.projectActions", { name: project.name })}
-								className={cn("absolute right-1 top-1 z-[1] size-6 opacity-0 group-hover/orch-row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100", ROW_ACTION_BUTTON_CLASS)}
+								aria-label={t(v2Bot ? "shell.orchestratorActions" : "shell.projectActions", { name: v2Bot?.name ?? project.name })}
+								className={cn(
+									"absolute right-1 top-1 z-[1] size-6 opacity-0 group-hover/orch-row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100",
+									// Keyboard focus on the row hides its time; show the menu in that place.
+									v2Bot && "group-focus-within/orch-row:opacity-100",
+									ROW_ACTION_BUTTON_CLASS,
+								)}
 								data-orchestrator-menu=""
 								size="none"
 								type="button"
@@ -3269,12 +3384,20 @@ function OrchestratorListRow({
 								<MoreHorizontal aria-hidden="true" />
 							</Button>
 						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="min-w-40">
-							<DropdownMenuItem onSelect={onRemove}>{t("shell.removeFromList")}</DropdownMenuItem>
-						</DropdownMenuContent>
+						{v2Bot ? (
+							<DropdownMenuContent align="start" side="right" className="min-w-44">
+								<MenuKitContext.Provider value={dropdownMenuKit}>
+									<LazyMenuEntries build={buildMenuEntries} />
+								</MenuKitContext.Provider>
+							</DropdownMenuContent>
+						) : (
+							<DropdownMenuContent align="end" className="min-w-40">
+								<DropdownMenuItem onSelect={onRemove}>{t("shell.removeFromList")}</DropdownMenuItem>
+							</DropdownMenuContent>
+						)}
 					</DropdownMenu>
-					)}
-				</div>
+					</div>
+				</ContextMenuTrigger>
 			</HoverCardTrigger>
 			{preview.open ? (
 				<HoverCardContent
@@ -3290,6 +3413,31 @@ function OrchestratorListRow({
 				</HoverCardContent>
 			) : null}
 		</HoverCard>
+	);
+	return (
+		<>
+			<ContextMenu onOpenChange={onMenuOpenChange}>
+				{card}
+				{v2Bot ? (
+					<ContextMenuContent className="w-48">
+						<LazyMenuEntries build={buildMenuEntries} />
+					</ContextMenuContent>
+				) : null}
+			</ContextMenu>
+			{v2Bot ? (
+				<RemoveProjectDialog
+					isOrchestratorBot
+					name={v2Bot.name}
+					onConfirm={() => {
+						setConfirmOpen(false);
+						onRemoveProject(project.id, project.kind === CLOUD_PROJECT_KIND);
+					}}
+					onOpenChange={setConfirmOpen}
+					open={confirmOpen}
+					workspace={project}
+				/>
+			) : null}
+		</>
 	);
 }
 

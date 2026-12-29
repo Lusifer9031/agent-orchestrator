@@ -809,8 +809,8 @@ describe("Sessions view menu (group by, density, folders)", () => {
 			expect(section.querySelector('[data-orchestrator-row="proj-1"]')).toBeInTheDocument();
 			expect(section.querySelector('[data-orchestrator-row="proj-0"]')).toBeInTheDocument();
 			expect(section.querySelector("[data-orchestrator-starter]")).toBeNull();
-			// Every orchestrator is listed, so a row has no "Remove from list".
-			expect(section.querySelector("[data-orchestrator-menu]")).toBeNull();
+			// Every orchestrator is listed, so each row has a menu of its own.
+			expect(section.querySelectorAll("[data-orchestrator-menu]")).toHaveLength(2);
 
 			const before = useUiStore.getState().createProjectNonce;
 			await user.click(within(section).getByRole("button", { name: "New orchestrator" }));
@@ -820,6 +820,105 @@ describe("Sessions view menu (group by, density, folders)", () => {
 		} finally {
 			settingsState.orchestratorMode = "v1";
 		}
+	});
+
+	describe("an Orchestrator V2 row's menu", () => {
+		const nova: WorkspaceSummary = { ...workspace, identity: { name: "Nova", color: "blue", setUp: true, nameSet: true } };
+		const row = () => document.querySelector<HTMLElement>('[data-orchestrator-row="proj-1"]')!;
+		const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+			await user.click(within(row()).getByRole("button", { name: "Orchestrator actions for Nova" }));
+			await screen.findByRole("menu");
+		};
+		const rightClick = async (user: ReturnType<typeof userEvent.setup>) => {
+			await user.pointer({ keys: "[MouseRight]", target: row().querySelector("[data-orchestrator-open]")! });
+			await screen.findByRole("menu");
+		};
+
+		beforeEach(() => {
+			settingsState.orchestratorMode = "v2";
+		});
+		afterEach(() => {
+			settingsState.orchestratorMode = "v1";
+		});
+
+		it.each([
+			["the three-dot button", openMenu],
+			["right-click", rightClick],
+		])("opens the project menu from %s, without Remove from list or Pin", async (_name, open) => {
+			const user = userEvent.setup();
+			renderSidebar({ workspaces: [nova, adhoc] });
+			await open(user);
+
+			for (const item of [/New task/, /Open board/, /Orchestrator settings/, /Remove orchestrator/]) {
+				expect(screen.getByRole("menuitem", { name: item })).toBeInTheDocument();
+			}
+			expect(screen.queryByRole("menuitem", { name: "Remove from list" })).toBeNull();
+			expect(screen.queryByRole("menuitem", { name: /Pin project/ })).toBeNull();
+		});
+
+		it("removes nothing until confirmed, and nothing on Cancel", async () => {
+			const user = userEvent.setup();
+			const onRemoveProject = renderSidebar({ workspaces: [nova, adhoc] });
+			await openMenu(user);
+			await user.click(screen.getByRole("menuitem", { name: /Remove orchestrator/ }));
+
+			const dialog = await screen.findByRole("dialog");
+			expect(dialog).toHaveTextContent("Remove orchestrator");
+			expect(dialog).toHaveTextContent("This will remove Nova from Orchestrator");
+			expect(dialog).toHaveTextContent("keeps the repository folder");
+			expect(onRemoveProject).not.toHaveBeenCalled();
+
+			await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+			expect(screen.queryByRole("dialog")).toBeNull();
+			expect(onRemoveProject).not.toHaveBeenCalled();
+			expect(row()).toBeInTheDocument();
+		});
+
+		it("warns about open pull requests and removes through the shell on confirm", async () => {
+			const user = userEvent.setup();
+			const withPr: WorkspaceSummary = {
+				...nova,
+				sessions: [{ ...session, prs: [{ url: "https://github.com/o/r/pull/1", number: 1, state: "open" } as WorkspaceSession["prs"][number]] }],
+			};
+			const onRemoveProject = renderSidebar({ workspaces: [withPr, adhoc] });
+			await rightClick(user);
+			await user.click(screen.getByRole("menuitem", { name: /Remove orchestrator/ }));
+
+			const dialog = await screen.findByRole("dialog");
+			expect(dialog).toHaveTextContent("1 open pull request belongs to this orchestrator");
+			await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+			expect(onRemoveProject).toHaveBeenCalledExactlyOnceWith("proj-1", false);
+		});
+
+		it("keeps the Cloud rules for a Cloud orchestrator", async () => {
+			const user = userEvent.setup();
+			const onRemoveProject = renderSidebar({ workspaces: [{ ...nova, kind: "cloud" }, adhoc] });
+			await openMenu(user);
+			await user.click(screen.getByRole("menuitem", { name: /Delete project/ }));
+
+			const dialog = await screen.findByRole("dialog");
+			expect(dialog).toHaveTextContent("This will permanently delete Nova");
+			await user.click(within(dialog).getByRole("button", { name: "Delete permanently" }));
+			expect(onRemoveProject).toHaveBeenCalledExactlyOnceWith("proj-1", true);
+		});
+
+		it("can still make a new orchestrator once the only one is gone", async () => {
+			const user = userEvent.setup();
+			renderSidebar({ workspaces: [adhoc] });
+			const section = document.querySelector<HTMLElement>("[data-orchestrators-section]")!;
+			expect(section.querySelector("[data-orchestrator-row]")).toBeNull();
+			const before = useUiStore.getState().createProjectNonce;
+			await user.click(within(section).getByRole("button", { name: "New orchestrator" }));
+			expect(useUiStore.getState().createProjectNonce).toBe(before + 1);
+		});
+	});
+
+	it("gives a V1 orchestrator row no right-click menu", async () => {
+		const user = userEvent.setup();
+		useSidebarViewStore.setState({ orchestratorProjectIds: ["proj-1"] });
+		renderSidebar({ workspaces: [workspace, adhoc] });
+		await user.pointer({ keys: "[MouseRight]", target: document.querySelector('[data-orchestrator-row="proj-1"] [data-orchestrator-open]')! });
+		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
 	it("switches the orchestrator rows' density and order from the Orchestrators ⋯ menu, and saves them", async () => {
